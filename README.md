@@ -14,6 +14,22 @@ Open http://localhost:8000. A web server is required; double-clicking `index.htm
 GitHub Pages: Settings -> Pages -> Deploy from branch -> `main` / root. All paths are relative and `.nojekyll` is included.
 Phones: open in landscape; an on-screen pad appears automatically.
 
+## Offline play
+On HTTPS or localhost, choose **Make available offline** on the title screen. Wait for
+**Ready offline**, then reopen the same game URL in the same browser. The download
+includes both audio formats and areas you haven't visited. If files go missing,
+reconnect and choose **Repair download**. If the entire site was evicted, open it
+online and download again.
+
+The browser checks for updates on visits. You can also choose **Check for updates**.
+A new release needs room for a second copy. Close all game tabs once it says
+**Update ready**. A failed update leaves the current copy playable.
+**Remove download** keeps your saves and settings.
+
+After changing runtime files or the service worker, run `python3 tools/offline_files.py`
+and commit the regenerated `offline-files.js`. CI checks the inventory. Starting the
+game still requires no build step.
+
 ## Controls
 | Action | Keyboard | Gamepad | Phone |
 |---|---|---|---|
