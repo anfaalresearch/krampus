@@ -1,6 +1,6 @@
 self.KRAMPUS_FILES = {
-  "version": "9a8d8c6ca1e1ffbad4ad",
-  "bytes": 20702070,
+  "version": "31b657762711c6b81f49",
+  "bytes": 20702557,
   "files": {
     "assets/actors/baker.png": "jfLl4/4oYxkB3Qm5ERwqcKnsmR+Cvu+xjjK9JDrc5kw=",
     "assets/actors/baker_back.png": "aid7Tb/LB08MajvzG2WFRPrYiuSdC42Fb98EZtd8cXY=",
@@ -460,7 +460,7 @@ self.KRAMPUS_FILES = {
     "js/core/audio.js": "Uc+cGnnxf7szdm1FExjBwALewqBL23G7QNvH5foyMaQ=",
     "js/core/devtools.js": "4ps7px4UuQIuyimAchpQuTQsDrseQhfBEXjdF58Y8xU=",
     "js/core/menu.js": "+BYUu2NhmwydkBtjwNl5zJCZb/SogpezY7tF6DO8g/Q=",
-    "js/core/offline.js": "D7cLQDE+LOsqiYXUcIKT4z20Rbzn4Nnb2SB0nFW/4gY=",
+    "js/core/offline.js": "u6sv4SNcaIwX8wzKAF7/hjJ1699CE2HeHmCyKXTPeKg=",
     "js/core/settings.js": "vyXYd2rF9M4X5En/IjahkysX4LdllDuV1oZRQ383vV0=",
     "js/core/spatialHash.js": "ixa9mIIHesPMiVq0UVA34VxeSppcWFGGFla2nC4Pn9k=",
     "js/core/state.js": "HdI1uVM706i5QMqO+sqm/DUWWmiZmswb1233Pw3qWV4=",

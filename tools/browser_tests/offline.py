@@ -16,10 +16,11 @@ from offline_files import ROOT, generate
 
 class GameServer(SimpleHTTPRequestHandler):
     def do_GET(self):
+        self.server.requests.append(self.path)
         if self.path.endswith('/assets/audio/music_lake.ogg'):
             self.server.release_track.wait(timeout=20)
         # Drop the connection halfway through fetching a new release.
-        if self.server.interrupt and self.path.endswith('/assets/props/cabin.png'):
+        if self.server.interrupt and self.path.endswith('/css/style.css'):
             self.server.disconnected = True
         if not self.server.disconnected:
             super().do_GET()
@@ -127,17 +128,60 @@ def exercise(browser, root, url, server):
     with p.expect_response(url + 'other.txt') as response:
         assert p.evaluate("fetch('other.txt').then(r => r.text())") == 'network'
     assert not response.value.from_service_worker
-    # Simulate storage eviction and restore just the missing file.
-    assert p.evaluate("""async () => (await caches.open('krampus:' + new URL('./', location.href).href +
-        ':' + KRAMPUS_FILES.version)).delete('assets/audio/music_lake.ogg')""")
+    # Removal must leave the battle tab able to fetch a previously unused track.
+    p.once('dialog', lambda dialog: dialog.accept())
+    p.get_by_text('Remove download').click()
+    see(p, 'Close other game tabs')
+    ctx.set_offline(True)
+    assert battle.evaluate("fetch('assets/audio/music_crypt.ogg').then(r => r.ok)")
+    assert battle.evaluate("__game.scene.isActive('Battle')")
+    ctx.set_offline(False)
+
+    # A damaged response has the right URL and status. Checking keys alone misses it.
+    cache = "caches.open('krampus:' + new URL('./', location.href).href + ':' + KRAMPUS_FILES.version)"
+    corrupt = f"async () => (await {cache}).put('assets/audio/music_lake.ogg', new Response('bad'))"
+    p.evaluate(corrupt)
     p.reload()
     see(p, 'Repair download')
+    # Drop one repair message and accelerate only the watchdog in this page.
+    p.evaluate("""() => {
+      const send = ServiceWorker.prototype.postMessage, timer = window.setTimeout;
+      ServiceWorker.prototype.postMessage = function (task, ...args) {
+        if (task !== 'repair') return send.call(this, task, ...args);
+        ServiceWorker.prototype.postMessage = send;
+      };
+      window.setTimeout = (fn, ms, ...args) => {
+        if (ms !== 30000) return timer(fn, ms, ...args);
+        window.setTimeout = timer;
+        return timer(fn, 50);
+      };
+    }""")
     p.get_by_text('Repair download').click()
+    see(p, 'Repair timed out')
+    assert p.evaluate(f"async () => (await {cache}).delete('assets/audio/music_lake.m4a')")
+    other = title()
+    see(other, 'Repair download')
+    server.requests.clear()
+    server.release_track.clear()
+    p.get_by_text('Repair download').click()
+    other.get_by_text('Repair download').click()
+    see(p, 'Downloading ·')
+    see(other, re.compile('Checking files|Downloading'))
+    server.release_track.set()
     see(p, 'Ready offline')
+    see(other, 'Ready offline')
+    other.close()
+    for ext in ('ogg', 'm4a'):
+        assert sum(path.endswith('/music_lake.' + ext) for path in server.requests) == 1, server.requests
+    assert p.evaluate(f"""async () => (await (await {cache}).match('assets/audio/music_lake.ogg'))
+        .arrayBuffer().then(data => data.byteLength)""") == len(original)
+    print(url, 'blocked removal, repair timeout, corrupt data and simultaneous repair OK', flush=True)
 
     # Stage a new release, then cut the connection during the download.
     index = root / 'index.html'
     index.write_text(index.read_text().replace('</title>', ' release two</title>'))
+    with (root / 'css/style.css').open('a') as style:
+        style.write('/* release two */')
     (root / 'offline-files.js').write_text(generate(root))
     server.interrupt = True
     p.get_by_text('Check for updates').click()
@@ -150,10 +194,19 @@ def exercise(browser, root, url, server):
     see(p, 'Ready offline')
     assert p.evaluate('Game.load(2) && Game.S.coins === 2')
     assert p.evaluate('({...localStorage})') == saves
+    # Only changed files and a damaged old asset should need network access.
     server.interrupt = server.disconnected = False
     ctx.set_offline(False)
-    p.get_by_text('Check for updates').click()
+    p.wait_for_function('navigator.onLine')
+    p.evaluate(corrupt)
+    server.requests.clear()
+    # Simulate the browser updating while a cached file needs repair.
+    p.evaluate('async () => { await (await navigator.serviceWorker.getRegistration()).update(); }')
     see(p, 'Update ready')
+    paths = [path.removeprefix(url.removeprefix(origin)) for path in server.requests]
+    inventory = set(p.evaluate('Object.keys(KRAMPUS_FILES.files)'))
+    assets = [name for name in paths if name in inventory]
+    assert sorted(assets) == ['assets/audio/music_lake.ogg', 'css/style.css', 'index.html'], paths
     p.close()
     assert battle.evaluate("__game.scene.isActive('Battle')")
     assert battle.evaluate("(async () => !!(await navigator.serviceWorker.getRegistration()).waiting)()")
@@ -187,6 +240,7 @@ if __name__ == '__main__':
                     shutil.copy(ROOT / name, root / name)
                 handler = partial(GameServer, directory=tmp)
                 with ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
+                    server.requests = []
                     server.release_track = Event()
                     server.release_track.set()
                     server.interrupt = server.disconnected = False
