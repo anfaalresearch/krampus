@@ -47,6 +47,27 @@ def exercise(browser, root, url, server):
             print(page.locator('#offline').inner_text(), errors)
             raise
 
+    def capture_timeout(page):
+        # Advance only the current offline watchdog, leaving Phaser's timers alone.
+        page.evaluate("""() => {
+          const timer = window.setTimeout;
+          window.setTimeout = (fn, ms, ...args) => {
+            if (ms === 30000) window.expire = () => { window.setTimeout = timer; fn(); };
+            return timer(fn, ms, ...args);
+          };
+        }""")
+
+    def stall_once(page, method):
+        capture_timeout(page)
+        page.evaluate("""method => {
+          const target = method === 'register' ? navigator.serviceWorker : ServiceWorkerRegistration.prototype;
+          const original = target[method];
+          target[method] = () => new Promise(resolve => {
+            target[method] = original;
+            window.release = resolve;
+          });
+        }""", method)
+
     p = title()
     see(p, 'Make available offline')
     assert not p.evaluate('navigator.serviceWorker.controller')
@@ -58,6 +79,12 @@ def exercise(browser, root, url, server):
     }""")
     saves = p.evaluate('({...localStorage})')
     assert len(saves) == 4
+    # A delayed registration must not overwrite the next attempt.
+    stall_once(p, 'register')
+    p.get_by_text('Make available offline').click()
+    p.wait_for_function('!!window.release')
+    p.evaluate('expire()')
+    see(p, 'Download timed out')
     # Insufficient storage must not lock players out of online play.
     cdp = ctx.new_cdp_session(p)
     origin = p.evaluate('location.origin')
@@ -65,6 +92,8 @@ def exercise(browser, root, url, server):
     p.get_by_text('Make available offline').click()
     see(p, 'Download failed')
     assert p.evaluate("__game.scene.isActive('Title')")
+    p.evaluate('release(null); delete window.release')
+    see(p, 'Download failed')
     assert p.evaluate('caches.keys()') == ['unrelated']
     cdp.send('Storage.overrideQuotaForOrigin', {'origin': origin})
     # Even HTTP 200 is a failure when the file doesn't match the release.
@@ -77,21 +106,38 @@ def exercise(browser, root, url, server):
     track.write_bytes(original)
     # Hold one track until another tab has joined the same installation.
     server.release_track.clear()
+    capture_timeout(p)
     p.get_by_text('Make available offline').click()
     see(p, 'Downloading ·')
     late = title('index.html')
     see(late, re.compile(r'Downloading · [1-9][0-9]?%'))
+    p.evaluate('expire()')
+    see(p, 'Download timed out')
+    p.get_by_text('Make available offline').click()
+    see(p, 'Downloading ·')
     server.release_track.set()
     see(late, 'Ready offline')
     late.close()
     see(p, 'Ready offline')
     assert p.evaluate("!document.activeElement.closest('#offline')")
+    stall_once(p, 'update')
     p.get_by_text('Check for updates').click()
+    p.wait_for_function('!!window.release')
+    p.evaluate('expire()')
+    see(p, 'Offline check timed out')
+    p.get_by_text('Retry').click()
     see(p, 'Up to date')
-    p.keyboard.press('ArrowDown')
-    p.wait_for_function("__game.scene.getScene('Title').sel !== 0")
-    p.keyboard.press('w')
-    p.wait_for_function("__game.scene.getScene('Title').sel === 0")
+    p.evaluate('release(); delete window.release')
+    see(p, 'Up to date')
+    assert p.evaluate("!document.activeElement.closest('#offline')")
+    # Keep the pointer clear of the labels while Phaser updates their hit areas.
+    p.mouse.move(1, 1)
+    p.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+    selected = p.evaluate("__game.scene.getScene('Title').sel")
+    p.keyboard.press('ArrowDown', delay=100)
+    p.wait_for_function("start => __game.scene.getScene('Title').sel !== start", arg=selected)
+    p.keyboard.press('w', delay=100)
+    p.wait_for_function("start => __game.scene.getScene('Title').sel === start", arg=selected)
     p.keyboard.press('Escape')
     p.locator('#menu').wait_for()
     p.keyboard.press('Tab')
@@ -143,20 +189,19 @@ def exercise(browser, root, url, server):
     p.evaluate(corrupt)
     p.reload()
     see(p, 'Repair download')
-    # Drop one repair message and accelerate only the watchdog in this page.
+    # Drop one repair request and expire only the reply timeout.
+    capture_timeout(p)
     p.evaluate("""() => {
-      const send = ServiceWorker.prototype.postMessage, timer = window.setTimeout;
+      const send = ServiceWorker.prototype.postMessage;
       ServiceWorker.prototype.postMessage = function (task, ...args) {
         if (task !== 'repair') return send.call(this, task, ...args);
         ServiceWorker.prototype.postMessage = send;
-      };
-      window.setTimeout = (fn, ms, ...args) => {
-        if (ms !== 30000) return timer(fn, ms, ...args);
-        window.setTimeout = timer;
-        return timer(fn, 50);
+        window.dropped = true;
       };
     }""")
     p.get_by_text('Repair download').click()
+    p.wait_for_function('window.dropped')
+    p.evaluate('expire()')
     see(p, 'Repair timed out')
     assert p.evaluate(f"async () => (await {cache}).delete('assets/audio/music_lake.m4a')")
     other = title()

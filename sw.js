@@ -18,14 +18,9 @@ async function verified(response, hash) {
   } catch { return false; }
 }
 
-async function syncFiles(mode) {
+async function syncFiles(mode, source) {
   const cache = await caches.open(cacheName);
-  const install = mode === 'install';
-  let source = cache;
-  if (install) {
-    const old = (await caches.keys()).find(key => key.startsWith(prefix) && key !== cacheName);
-    source = old ? await caches.open(old) : null;
-  }
+  if (mode !== 'install') source = cache;
   const pending = [...urls];
   let failure, damaged = false, count = 0;
   percent = 0;
@@ -34,8 +29,8 @@ async function syncFiles(mode) {
       const [url, path] = pending.pop();
       try {
         const hit = await source?.match(url);
-        if (await verified(install ? hit?.clone() : hit, files[path])) {
-          if (install) await cache.put(url, hit);
+        if (await verified(mode === 'install' ? hit?.clone() : hit, files[path])) {
+          if (mode === 'install') await cache.put(url, hit);
         } else if (mode === 'check') {
           damaged = true;
           return;
@@ -60,17 +55,26 @@ async function syncFiles(mode) {
   return !damaged;
 }
 
-self.addEventListener('install', event => {
-  event.waitUntil(syncFiles('install').catch(async error => {
+async function gameCaches() {
+  return (await caches.keys()).filter(key => key.startsWith(prefix));
+}
+
+async function install() {
+  const keys = await gameCaches();
+  // A re-registration can target a version already in use. Never discard it
+  // on failure, even when the browser has started another install.
+  if (keys.includes(cacheName)) return syncFiles('repair');
+  try {
+    await syncFiles('install', keys.length ? await caches.open(keys[0]) : null);
+  } catch (error) {
     await caches.delete(cacheName);
     throw error;
-  }));
-});
+  }
+}
+self.addEventListener('install', event => event.waitUntil(install()));
 
 async function clearCaches(keep) {
-  for (const key of await caches.keys()) {
-    if (key.startsWith(prefix) && key !== keep) await caches.delete(key);
-  }
+  for (const key of await gameCaches()) if (key !== keep) await caches.delete(key);
 }
 
 self.addEventListener('activate', event => {
@@ -80,23 +84,22 @@ self.addEventListener('activate', event => {
 async function removeDownload(caller) {
   const tabs = await gameTabs();
   if (self.registration.installing || tabs.some(tab => tab.id !== caller)) return 'busy';
+  if (!await self.registration.unregister()) throw Error('Unregister failed');
   await clearCaches();
-  await self.registration.unregister();
   return true;
 }
 
 // Tabs share a worker. Coalesce identical requests and never remove during a write.
-let work, operation;
-async function manage(task, caller) {
-  while (work) {
-    if (operation === 'remove' || task === 'remove') return 'busy';
-    if (operation === 'repair' || operation === task) return work;
-    await work; // A repair may follow an existing check.
+let work;
+function manage(task, caller) {
+  if (work) {
+    if (work.task === 'remove' || task === 'remove') return Promise.resolve('busy');
+    if (work.task === 'check' && task === 'repair') return work.done.then(() => manage(task, caller));
+    return work.done;
   }
-  operation = task;
-  work = task === 'remove' ? removeDownload(caller) : syncFiles(task);
-  try { return await work; }
-  finally { work = null; }
+  const job = task === 'remove' ? removeDownload(caller) : syncFiles(task);
+  work = { task, done: job.finally(() => { work = null; }) };
+  return work.done;
 }
 
 self.addEventListener('message', event => {

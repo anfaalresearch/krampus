@@ -10,7 +10,8 @@ Note: software GL runs ~7-18 fps, and Phaser clamps frame time, so the game play
 Run `python3 tools/browser_tests/offline.py` with Playwright and Chromium installed.
 It starts its own disposable servers at the site root and under `/krampus/`.
 It covers low storage, file integrity, a cold offline launch, loading a save,
-lake and battle audio, missing and corrupt files, a simulated repair timeout,
+lake and battle audio, missing and corrupt files, stalled registration and
+update checks, late replies, retrying during installation, a dropped repair request,
 concurrent repairs, interrupted updates, verified file reuse, deferred activation,
 and removal with another tab playing. It checks that saves, settings and unrelated
 caches survive removal.

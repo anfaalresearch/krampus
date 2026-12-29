@@ -12,7 +12,9 @@ const Offline = {
     const [status, action, remove] = panel.children;
     panel.onkeydown = e => e.stopPropagation();
     document.getElementById('ui').prepend(panel);
-    let reg, busy = false;
+    const listeners = new AbortController();
+    const { signal } = listeners;
+    let busy = false, cancel;
 
     function render(text, label, task, removable = false) {
       status.textContent = text;
@@ -21,100 +23,109 @@ const Offline = {
       action.onclick = () => { action.blur(); run(task); };
       remove.hidden = !removable;
     }
-    function progress(e) {
-      if (busy && e.source?.scriptURL === scope + 'sw.js' && e.data?.krampusProgress != null) {
-        render('Downloading · ' + e.data.krampusProgress + '%');
+    const install = text => render(text || 'Full game · ' + size, 'Make available offline', 'install');
+    const repair = text => render(text, 'Repair download', 'repair', true);
+    const check = () => run('check');
+
+    // Only one step can be pending. A late browser result cannot resume a timed-out run.
+    async function wait(job, worker, cleanup) {
+      const stopped = new Promise((_, reject) => { cancel = () => reject(Error('timeout')); });
+      let timer = setTimeout(cancel, 30000), last = -1;
+      function progress(e) {
+        const value = e.data?.krampusProgress;
+        if (e.source !== worker || !(value > last)) return;
+        last = value;
+        status.textContent = 'Downloading · ' + value + '%';
+        clearTimeout(timer);
+        timer = setTimeout(cancel, 30000);
+      }
+      if (worker) sw.addEventListener('message', progress);
+      try { return await Promise.race([job, stopped]); }
+      finally {
+        clearTimeout(timer);
+        cancel = null;
+        sw.removeEventListener('message', progress);
+        cleanup?.();
       }
     }
-    function request(task) {
-      return new Promise((resolve, reject) => {
-        const channel = new MessageChannel();
-        const timer = setTimeout(() => finish('timeout'), 30000);
-        function finish(result) {
-          clearTimeout(timer);
-          channel.port1.close();
-          if (result === 'error' || result === 'timeout' || (result === 'busy' && task !== 'remove')) reject(Error(result));
-          else resolve(result);
-        }
-        channel.port1.onmessage = e => finish(e.data);
-        try { reg.active.postMessage(task, [channel.port2]); }
-        catch { finish('error'); }
-      });
+    function request(worker, task) {
+      const { port1, port2 } = new MessageChannel();
+      return wait(new Promise((resolve, reject) => {
+        port1.onmessage = ({ data }) => data === 'error' ? reject(Error(task)) : resolve(data);
+        worker.postMessage(task, [port2]);
+      }), worker, () => port1.close());
     }
-    // register() resolves before installation finishes, even on a fast quota failure.
-    function watch(worker) {
+    function transition(worker) {
       render('Downloading · ' + size);
-      return new Promise((resolve, reject) => {
-        function changed() {
-          if (worker.state === 'installing' || worker.state === 'activating') return;
-          if (worker.state === 'installed' && !reg.active) return;
-          worker.removeEventListener('statechange', changed);
-          if (worker.state === 'redundant') reject(Error('Installation failed'));
-          else resolve();
-        }
+      let changed;
+      return wait(new Promise(resolve => {
+        changed = resolve;
         worker.addEventListener('statechange', changed);
         if (worker.state === 'installing') worker.postMessage('progress');
-        changed();
-      });
+      }), worker, () => worker.removeEventListener('statechange', changed));
     }
 
-    // Keep one operation per panel so a slow status check cannot overwrite a newer result.
     async function run(task) {
       if (busy || !panel.isConnected) return;
       busy = true;
+      let reg;
       render('Checking files…');
       try {
-        const current = await sw.getRegistration(scope);
-        reg = current?.scope === scope ? current : null;
-        if (!reg && task === 'install') reg = await sw.register('./sw.js', { updateViaCache: 'none' });
-        const worker = reg?.installing || reg?.waiting || reg?.active;
-        if (!worker) return render('Full game · ' + size, 'Make available offline', 'install');
+        const current = await wait(sw.getRegistration(scope));
+        if (current?.scope === scope && (current.installing || current.waiting || current.active)) reg = current;
+        if (!reg && task === 'install') reg = await wait(sw.register('./sw.js', { updateViaCache: 'none' }));
+        if (!reg) return install();
+        const worker = reg.installing || reg.waiting || reg.active;
+        if (!worker) throw Error('Installation failed');
         if (worker.scriptURL !== scope + 'sw.js') return render('Offline play unavailable');
-        reg.onupdatefound = check;
+        reg.addEventListener('updatefound', check, { signal });
         if (task === 'remove') {
-          if (await request('remove') === 'busy') {
+          if (reg.installing || !reg.active || await request(reg.active, task) === 'busy') {
             return render('Close other game tabs and try again', 'Check again', 'check', true);
           }
-          return render('Full game · ' + size, 'Make available offline', 'install');
+          return install();
         }
-        if (task === 'update' && !reg.installing && !reg.waiting) await reg.update();
-        let complete = true;
-        if (reg.active && !reg.installing && !reg.waiting) {
-          complete = await request(task === 'repair' ? 'repair' : 'check');
+        if (task === 'update' && !reg.installing && !reg.waiting) await wait(reg.update());
+
+        // Re-read the registration after every transition or reply. A background
+        // update can replace the worker while a check is still in flight.
+        let checked, complete;
+        while (reg.installing || reg.waiting || reg.active !== checked) {
+          const { installing, waiting, active } = reg;
+          if (waiting && active && !installing) return render('Update ready · Close all game tabs to switch', null, null, true);
+          const next = installing || waiting || active;
+          if (!next || next.state === 'redundant') throw Error('Installation failed');
+          if (next.state !== 'activated') {
+            await transition(next);
+            if (next.state === 'redundant') throw Error('Installation failed');
+          } else {
+            checked = next;
+            complete = await request(next, task === 'repair' ? 'repair' : 'check');
+            if (complete === 'busy') throw Error('Removal in progress');
+          }
         }
-        // An automatic update can start while the active worker checks its cache.
-        if (reg.installing || !reg.active) await watch(reg.installing || reg.waiting);
-        if (reg.waiting) return render('Update ready · Close all game tabs to switch', null, null, true);
-        if (!complete) return render('Missing or damaged files', 'Repair download', 'repair', true);
-        render(task === 'update' ? 'Up to date · Ready offline' : 'Ready offline', 'Check for updates', 'update', true);
+        if (!complete) return repair('Missing or damaged files');
+        const ready = task === 'update' ? 'Up to date · Ready offline' : 'Ready offline';
+        render(ready, 'Check for updates', 'update', true);
       } catch (error) {
-        if (task === 'repair') {
-          const reason = error.message === 'timeout' ? 'Repair timed out' : 'Repair failed';
-          render(reason + ' · Check connection and retry', 'Repair download', 'repair', true);
-        } else if (task === 'remove') {
-          render('Could not remove download', 'Check again', 'check', true);
-        } else if (task === 'install') {
-          render('Download failed · Check connection and space', 'Make available offline', 'install');
-        } else {
-          render(task === 'update' ? 'Download failed · Current copy kept' : 'Offline check failed',
-            'Retry', task, !!reg?.active);
-        }
+        const timeout = error.message === 'timeout';
+        if (task === 'repair') return repair((timeout ? 'Repair timed out' : 'Repair failed') + ' · Check connection and retry');
+        if (task === 'install') return install(timeout ? 'Download timed out' : 'Download failed · Check connection and space');
+        if (task === 'remove') return render('Could not confirm removal', 'Check again', 'check', true);
+        const message = task === 'update' ? 'Download failed · Current copy kept' : 'Offline check failed';
+        render(timeout ? 'Offline check timed out' : message, 'Retry', task, !!reg?.active);
       } finally { busy = false; }
     }
     remove.onclick = () => {
       remove.blur();
       if (confirm('Remove the offline game? Your saves and settings will stay on this device.')) run('remove');
     };
-    const check = () => run('check');
-    sw.addEventListener('message', progress);
-    window.addEventListener('focus', check);
-    window.addEventListener('online', check);
+    window.addEventListener('focus', check, { signal });
+    window.addEventListener('online', check, { signal });
     scene.events.once('shutdown', () => {
       panel.remove();
-      sw.removeEventListener('message', progress);
-      window.removeEventListener('focus', check);
-      window.removeEventListener('online', check);
-      if (reg) reg.onupdatefound = null;
+      cancel?.();
+      listeners.abort();
     });
     check();
   }

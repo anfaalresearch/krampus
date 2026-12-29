@@ -18,9 +18,10 @@ Phones: open in landscape; an on-screen pad appears automatically.
 On HTTPS or localhost, choose **Make available offline** on the title screen. Wait for
 **Ready offline**, then reopen the same game URL in the same browser. The download
 includes both audio formats and areas you haven't visited. If files are missing
-or damaged, reconnect and choose **Repair download**. You can retry if the worker
-doesn't reply within 30 seconds. If the browser removed all site data, open the
-game online and download again.
+or damaged, reconnect and choose **Repair download**. If a step stalls for 30
+seconds, retry from the title screen. Progress extends the download timer. The
+browser may still be finishing the install, so retrying checks its current state
+first. If the browser removed all site data, open the game online and download again.
 
 The browser checks for updates on visits. You can also choose **Check for updates**.
 Files that match the new release's hashes are copied locally. Updates still need
