@@ -120,6 +120,23 @@ def exercise(browser, root, url, server):
     late.close()
     see(p, 'Ready offline')
     assert p.evaluate("!document.activeElement.closest('#offline')")
+    # Finish activation just before the panel attaches its listener. No further
+    # statechange is coming, so the panel has to re-read the state immediately.
+    p.evaluate("""async () => {
+      const worker = (await navigator.serviceWorker.getRegistration()).active;
+      Object.defineProperty(worker, 'state', { configurable: true, value: 'activating' });
+      worker.addEventListener = function (type, ...args) {
+        if (type === 'statechange') {
+          delete this.state;
+          delete this.addEventListener;
+          window.activatedEarly = true;
+        }
+        return EventTarget.prototype.addEventListener.call(this, type, ...args);
+      };
+      window.dispatchEvent(new Event('focus'));
+    }""")
+    p.wait_for_function('window.activatedEarly')
+    see(p, 'Ready offline')
     stall_once(p, 'update')
     p.get_by_text('Check for updates').click()
     p.wait_for_function('!!window.release')
@@ -212,15 +229,29 @@ def exercise(browser, root, url, server):
     other.get_by_text('Repair download').click()
     see(p, 'Downloading ·')
     see(other, re.compile('Checking files|Downloading'))
+    # A third tab checking during the held repair should join it, not report
+    # the damaged bytes or start another download.
+    checking = title()
+    see(checking, re.compile('Checking files|Downloading'))
     server.release_track.set()
     see(p, 'Ready offline')
     see(other, 'Ready offline')
+    see(checking, 'Ready offline')
+    checking.close()
     other.close()
     for ext in ('ogg', 'm4a'):
         assert sum(path.endswith('/music_lake.' + ext) for path in server.requests) == 1, server.requests
     assert p.evaluate(f"""async () => (await (await {cache}).match('assets/audio/music_lake.ogg'))
         .arrayBuffer().then(data => data.byteLength)""") == len(original)
-    print(url, 'blocked removal, repair timeout, corrupt data and simultaneous repair OK', flush=True)
+    # Reverse the order. Start both requests in the same turn so the repair
+    # must wait for the failed check, then actually restore the file.
+    p.evaluate(corrupt)
+    server.requests.clear()
+    worker = next(w for w in ctx.service_workers if w.url == url + 'sw.js')
+    assert worker.evaluate("() => Promise.all([manage('check'), manage('repair')])") == [False, True]
+    assert sum(path.endswith('/music_lake.ogg') for path in server.requests) == 1
+    assert worker.evaluate("() => manage('check')")
+    print(url, 'blocked removal, timeout, overlapping checks and repairs OK', flush=True)
 
     # Stage a new release, then cut the connection during the download.
     index = root / 'index.html'

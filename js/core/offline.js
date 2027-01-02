@@ -55,13 +55,15 @@ const Offline = {
         worker.postMessage(task, [port2]);
       }), worker, () => port1.close());
     }
-    function transition(worker) {
+    function transition(worker, observed) {
       render('Downloading · ' + size);
       let changed;
       return wait(new Promise(resolve => {
         changed = resolve;
         worker.addEventListener('statechange', changed);
-        if (worker.state === 'installing') worker.postMessage('progress');
+        // The change may already have fired between the snapshot and subscription.
+        if (worker.state !== observed) return resolve();
+        if (observed === 'installing') worker.postMessage('progress');
       }), worker, () => worker.removeEventListener('statechange', changed));
     }
 
@@ -94,9 +96,10 @@ const Offline = {
           const { installing, waiting, active } = reg;
           if (waiting && active && !installing) return render('Update ready · Close all game tabs to switch', null, null, true);
           const next = installing || waiting || active;
-          if (!next || next.state === 'redundant') throw Error('Installation failed');
-          if (next.state !== 'activated') {
-            await transition(next);
+          const state = next?.state;
+          if (!state || state === 'redundant') throw Error('Installation failed');
+          if (state !== 'activated') {
+            await transition(next, state);
             if (next.state === 'redundant') throw Error('Installation failed');
           } else {
             checked = next;
